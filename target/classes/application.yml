@@ -1,0 +1,119 @@
+# ===================================================================
+# 银行合规多Agent知识库 - application.yml
+# 技术栈: Spring Boot 3.4.5 / Spring AI 1.1.2 / Spring AI Alibaba 1.1.2.2
+# 密钥一律用 ${ENV_VAR} 占位, 严禁写死明文(对应 CLAUDE.md 合规红线)
+# ===================================================================
+
+server:
+  port: 8080
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: bank-compliance-agent
+
+  # ===== 1. 数据源 (PostgreSQL, 存 chunk 元数据 / audit_log / rag_trace / golden_set) =====
+  datasource:
+    url: jdbc:postgresql://${PG_HOST:localhost}:${PG_PORT:5432}/${PG_DB:bank_compliance}
+    username: ${PG_USER:postgres}
+    password: ${PG_PASSWORD:}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 30000
+
+  jpa:
+    hibernate:
+      # 开发期 validate; 正式库用 none + Flyway 迁移, 不自动改表结构
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        jdbc:
+          time_zone: Asia/Shanghai
+
+  # ===== 2. Redis (Graph 会话状态 / OverAllState 短期记忆) =====
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: 0
+      timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+
+  # ===== 3. Spring AI Alibaba / DashScope (模型) =====
+  ai:
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY:}
+      chat:
+        options:
+          model: qwen-plus
+          temperature: 0.1        # 合规问答要稳定, 温度压低, 别让它自由发挥
+          max-tokens: 2048
+      embedding:
+        options:
+          model: text-embedding-v3
+          dimensions: 1024        # 需与 Milvus collection 向量维度一致
+
+    # ===== 4. 向量库 Milvus =====
+    vectorstore:
+      milvus:
+        client:
+          host: ${MILVUS_HOST:localhost}
+          port: ${MILVUS_PORT:19530}
+        databaseName: ${MILVUS_DB:default}
+        collectionName: compliance_knowledge
+        embeddingDimensions: 1024
+        indexType: HNSW
+        metricType: COSINE
+        similarityThreshold: 0.60   # 低于此分数视为"无依据", 触发拒答
+        topK: 8
+        dynamicFieldName: metadata   # 承载 doc_id/page/密级/生效日期, metadata filter 下推用
+
+  # ===== 5. RAG 检索增强 advisor =====
+    chat:
+      client:
+        observations:
+          log-prompt: true
+
+# ===================================================================
+# 自定义合规配置 (用 @ConfigurationProperties(prefix="compliance") 绑定)
+# 这些是合规红线的量化闸门, 对应 CLAUDE.md 第5节 / DESIGN.md 2.4
+# ===================================================================
+compliance:
+  chunk:
+    size: 512          # token 上限
+    min-size: 256
+    overlap: 50
+  retrieval:
+    top-k: 8
+    rerank-enabled: true
+    max-citations: 5   # 单条回答最多引用条数
+  guard:
+    require-citation: true          # 强制带引用
+    reject-when-no-evidence: true   # 无依据必拒答
+    block-overreach: true           # 越权/超密级问题直接拒答
+    pii-masking-enabled: true       # 身份证/卡号脱敏
+  graph:
+    max-iterations: 5               # 防死循环的迭代上限
+    timeout-seconds: 60
+  audit:
+    enabled: true                     # 所有问答/检索/工具调用落 audit_log
+
+logging:
+  level:
+    root: INFO
+    com.bank.compliance: DEBUG
+    org.springframework.ai: INFO
+    # 调试 metadata filter 时打开下面一行看实际查询
+    # io.milvus: DEBUG

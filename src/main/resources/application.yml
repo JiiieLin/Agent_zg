@@ -1,0 +1,105 @@
+# =============================================================
+# 知规 ZhiGui 主配置
+# 配套文件：CLAUDE.md（硬性边界）、规划文档第 3/5/7 节
+# ⚠️ spring.ai.dashscope.* 的 option 键名以 SAA 1.1.2.2 官方文档为准
+#    （CLAUDE.md 已知坑 #1），跑不通先查文档，不要硬猜键名
+# =============================================================
+spring:
+  application:
+    name: zhigui
+
+  # ---- PostgreSQL（docker compose 中的 zhigui-postgres）----
+  datasource:
+    url: jdbc:postgresql://localhost:5432/postgres
+    username: ${ZG_PG_USER:postgres}
+    password: ${ZG_PG_PASSWORD:root}
+    hikari:
+      maximum-pool-size: 10
+
+  jpa:
+    hibernate:
+      ddl-auto: validate        # 表结构只归 Flyway 管，禁止 JPA 自动建表
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: Asia/Shanghai
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  # ---- 文档上传限制（规划 5.1 Ingestion）----
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+
+  # ---- SSE 流式输出需要较长的异步超时 ----
+  mvc:
+    async:
+      request-timeout: 120000
+
+  jackson:
+    default-property-inclusion: non_null
+    time-zone: Asia/Shanghai
+
+  # ---- 百炼模型接入（密钥走环境变量，绝不入库、绝不进 Git）----
+  ai:
+    dashscope:
+      api-key: ${ZG_DASHSCOPE_API_KEY:}
+      chat:
+        options:
+          model: qwen-plus          # 主力答案模型；复杂题在代码层升 qwen-max
+          temperature: 0.2          # 合规问答求稳，W4 评估后校准
+      embedding:
+        options:
+          model: text-embedding-v3  # ⚠️ 入库与查询必须用同一个模型（规划第三节）
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+# ============ 业务自定义配置（@ConfigurationProperties 前缀 zhigui）============
+zhigui:
+  models:
+    answer: qwen-plus               # 与上方 spring.ai 保持一致，代码里显式引用
+    complex: qwen-max               # 复杂题升级用（W2 按需接线）
+    router: qwen-flash              # 路由 + 护栏判断（轻、快、便宜）
+
+  milvus:
+    host: localhost
+    port: 19530
+    collection: compliance_chunks
+    dimension: 1024                 # text-embedding-v3 输出维度
+    # HNSW/BM25 索引参数作为常量写在 MilvusCollectionInit，不放配置
+
+  retrieval:                        # 规划 5.2 Hybrid 检索
+    dense-top-k: 20
+    sparse-top-k: 20
+    final-top-k: 8                  # RRF 融合后进上下文的条数
+    rrf-k: 60                       # RRF 常数
+    score-floor: 0.35               # 低于此分触发拒答（规划 5.3），占位值，W4 校准
+
+  guard:
+    max-iterations: 3               # 迭代熔断上限（规划 4.3，硬边界 #6）
+    max-clarify: 1                  # Router 低置信度最多澄清一次
+
+  cors:
+    allowed-origins:
+      - http://localhost:5173       # Vite dev server，生产再加域名
+
+  audit:                            # 规划第七节
+    retention-days: 90              # 清理任务 W3 实现
+    log-retrieval-payload: true     # 检索命中明细入库，人工复核要用
+
+logging:
+  level:
+    com.zhigui: DEBUG
+    io.milvus: WARN                 # Milvus SDK 日志很吵，压到 WARN
+    org.springframework.ai: INFO
